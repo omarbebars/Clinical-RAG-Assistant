@@ -1,6 +1,6 @@
 # Clinical RAG Assistant
 
-A chat app that answers questions about a nursing textbook, *Health Case Studies* (BCcampus,
+A chat app that answers questions about a medical textbook, *Health Case Studies* (BCcampus,
 8 patient cases), using only what the book says. It shows the passages each answer came from,
 and it says "I do not have that information" when the book does not contain the answer.
 
@@ -69,7 +69,7 @@ The 6 wrong answers:
 The larger OpenAI model did not help at the top 5, so the cheaper one is used.
 
 **Honest notes on the test set.**
-- The 28 questions were written by an AI (Claude) from the book text, not by a nurse or doctor.
+- The 28 questions were written by an AI (Claude) from the book text, not by a doctor or other medical professional.
 - Two reference answers were fixed after the first run. Question 4: the model answered 90 kVp
   at 3.2 mAs, the reference said 85 kVp and 5 mAs; the book has both (preset, then adjusted
   before the X-ray), and the model was right. Question 23: the reference asked for more detail
