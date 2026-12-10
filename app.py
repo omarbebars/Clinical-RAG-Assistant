@@ -1,111 +1,64 @@
-import streamlit as st
-import chromadb
-from sentence_transformers import SentenceTransformer
-from groq import Groq  # <-- 1. Import Groq
+"""Streamlit chat app: ask questions about the Health Case Studies textbook."""
 import os
+
+import chromadb
+import streamlit as st
 from dotenv import load_dotenv
+from groq import Groq
+from openai import OpenAI
+
+from rag import COLLECTION, DB_PATH, LLM_MODEL, answer, retrieve
+
 load_dotenv()
-
-
-
-
-# Configuration
-COLLECTION_NAME = "medical_cases"
-EMBEDDING_MODEL = 'all-MiniLM-L6-v2'
-# 3. Use a Groq model name
-LLM_MODEL = 'llama-3.1-8b-instant'
-DB_PATH = "./cases_db"
+st.set_page_config(page_title="Clinical RAG Assistant", layout="wide")
+st.title("Clinical RAG Assistant")
+st.caption(f"Answers come only from the Health Case Studies textbook (BCcampus). Model: {LLM_MODEL}. "
+           "Educational project, not medical advice.")
 
 
 @st.cache_resource
-def load_components():
-    """
-    Load all the heavy components ONCE and cache them.
-    """
-    print("Loading models and DB (this runs once)...")
-    client = chromadb.PersistentClient(path=DB_PATH)
-    collection = client.get_collection(name=COLLECTION_NAME)
-
-    # Embedding model (still local)
-    model = SentenceTransformer(EMBEDDING_MODEL)
-
-    # 4. Initialize the Groq LLM client
-    try:
-        llm = Groq(api_key=os.environ.get("GROQ_API_KEY"))
-        # Test the connection
-        llm.chat.completions.create(model=LLM_MODEL, messages=[{"role": "user", "content": "test"}], max_tokens=10)
-    except Exception as e:
-        st.error(f"Error connecting to Groq: {e}")
-        st.error("Please make sure your API key is correct and pasted in line 11.")
-        return None, None, None
-
-    print("Components loaded successfully.")
-    return collection, model, llm
+def load():
+    return chromadb.PersistentClient(path=DB_PATH).get_collection(COLLECTION)
 
 
-collection, model, llm = load_components()
+missing = [k for k in ("GROQ_API_KEY", "OPENAI_API_KEY") if not os.environ.get(k)]
+if missing:
+    st.error(f"Missing in .env: {', '.join(missing)}. Copy .env.example to .env and add your keys.")
+    st.stop()
+try:
+    collection = load()
+except Exception:
+    st.error("The search database is missing. Run `python extract_all.py` and `python build_index.py` first.")
+    st.stop()
+llm, openai_client = Groq(), OpenAI()
 
-# --- Streamlit Interface (Mostly the same) ---
-st.set_page_config(layout="wide")
-st.title("🩺 Medical RAG Assistant (w/ Groq)")
-st.write(f"Running on Groq with: **{LLM_MODEL}**")
+
+def show_sources(chunks):
+    with st.expander("Sources"):
+        for c in chunks:
+            st.markdown(f"**{c['source']}**")
+            st.text(c["text"])
+
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
+for msg in st.session_state.messages:
+    with st.chat_message(msg["role"]):
+        st.markdown(msg["content"])
+        if msg.get("sources"):
+            show_sources(msg["sources"])
 
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
-
-if prompt := st.chat_input("Ask a question about the case studies..."):
-    if not all([collection, model, llm]):
-        st.error("Components are not loaded. Cannot process request. Check API key and refresh.")
-    else:
-        with st.chat_message("user"):
-            st.markdown(prompt)
-        st.session_state.messages.append({"role": "user", "content": prompt})
-
-        # --- RAG Logic ---
-        with st.spinner("Finding relevant cases..."):
-            query_embedding = model.encode(prompt).tolist()
-            results = collection.query(
-                query_embeddings=[query_embedding],
-                n_results=5
-            )
-            retrieved_context = "\n\n---\n\n".join(results['documents'][0])
-
-        prompt_template = f"""
-        You are a medical case study assistant.
-        Answer the user's question based *only* on the following context.
-        If the answer is not found, say "I do not have that information in the provided case studies."
-        --- CONTEXT ---
-        {retrieved_context}
-        --- END OF CONTEXT ---
-        USER'S QUESTION: {prompt}
-        """
-
-        # 5. Generate and Stream Response (NOW USING GROQ)
-        with st.chat_message("assistant"):
-            response_placeholder = st.empty()
-            full_response = ""
-
-            try:
-                # 6. This is the new Groq API call
-                response_stream = llm.chat.completions.create(
-                    model=LLM_MODEL,
-                    messages=[{'role': 'user', 'content': prompt_template}],
-                    stream=True
-                )
-
-                for chunk in response_stream:
-                    token = chunk.choices[0].delta.content
-                    if token:
-                        full_response += token
-                        response_placeholder.markdown(full_response + "▌")
-                response_placeholder.markdown(full_response)
-
-            except Exception as e:
-                st.error(f"An error occurred: {e}")
-
-        st.session_state.messages.append({"role": "assistant", "content": full_response})
-
+if question := st.chat_input("Ask a question about the case studies..."):
+    with st.chat_message("user"):
+        st.markdown(question)
+    st.session_state.messages.append({"role": "user", "content": question})
+    with st.chat_message("assistant"):
+        chunks = retrieve(collection, openai_client, question)
+        try:
+            reply = st.write_stream(
+                part.choices[0].delta.content or "" for part in answer(llm, question, chunks, stream=True))
+        except Exception as e:
+            st.error(f"The language model call failed: {e}")
+            st.stop()
+        show_sources(chunks)
+    st.session_state.messages.append({"role": "assistant", "content": reply, "sources": chunks})
